@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#15171a" media="(prefers-color-scheme:dark)">
 <title>CD 音樂庫</title>
 <!-- 每次更新網站都要換 v= 後面的版本，瀏覽器才不會用到舊檔 -->
-<script src="config.js?v=20261126-1"></script>
+<script src="config.js?v=20261130-1"></script>
 <style>
 :root{
   --bg:#f3f1ec;--panel:#fff;--text:#1c1d20;--muted:#6d6c68;--line:#dedbd3;--soft:#e9e6de;--accent:#b4371f;--on-accent:#fff;--danger:#b3261e;
@@ -206,6 +206,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <h1 data-title>CD 音樂庫</h1>
       <span class="sum" id="sum"></span>
       <span class="who" id="who"></span>
+      <button class="btn hidden" id="statsBtn" title="每個帳號每月的收聽時間">統計</button>
       <button class="btn hidden" id="syncBtn" title="立刻匯入剛抓好的 CD">同步</button>
       <button class="btn" id="refreshBtn" title="重新載入" aria-label="重新載入">↻</button>
       <button class="btn" id="logoutBtn">登出</button>
@@ -319,6 +320,7 @@ $('#loginForm').addEventListener('submit', async e => {
   finally { b.disabled = false; b.textContent = '登入'; }
 });
 function logout(expired) {
+  if (!expired) P.flush(true);      // 登出前把還沒回報的收聽時間送出去
   if (!expired && S.token) api('logout').catch(() => {});
   S.token = null; S.albums = []; S.tracks = []; LS.del('token');
   if (!expired) Files.forget();
@@ -340,7 +342,7 @@ async function load() {
   });
   S.tracks.forEach(t => { t._hay = [t.歌名, t.演唱人, t.作曲, t.作詞, t.編曲, t.album.專輯名稱, t.album.演唱人].join(' ').toLowerCase(); });
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
-  $('#who').textContent = S.user.name; $('#syncBtn').classList.toggle('hidden', !S.user.canEdit);
+  $('#who').textContent = S.user.name; $('#syncBtn').classList.toggle('hidden', !S.user.canEdit); $('#statsBtn').classList.toggle('hidden', !S.user.canEdit);
   const secs = S.albums.reduce((n, a) => n + a._secs, 0);
   $('#sum').textContent = `${S.albums.length} 片 CD・${S.tracks.length} 首・${Math.floor(secs / 3600)} 小時 ${Math.floor(secs % 3600 / 60)} 分`;
   const opts = (label, list) => `<option value="">${label}</option>` + list.map(x => `<option>${esc(x)}</option>`).join('');
@@ -362,6 +364,34 @@ $('#syncBtn').onclick = async e => {
   } catch (err) { toast(err.message, 5000); }
   finally { b.disabled = false; b.textContent = '同步'; }
 };
+
+/* ---------------- 收聽統計 ---------------- */
+$('#statsBtn').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true;
+  try { showStats(await api('stats')); } catch (err) { toast(err.message, 5000); } finally { b.disabled = false; }
+};
+function showStats(d) {
+  const now = new Date(), cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const months = [...new Set([cur].concat(d.rows.map(x => x.month)))].sort().reverse();
+  const hm = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} 小時 ${m} 分` : m ? `${m} 分` : s ? `${s} 秒` : '0'; };
+  openModal(`<div class="dlg-head">收聽統計</div><div style="padding:14px 22px 22px">
+    <label>月份 <select id="stM">${months.map(m => `<option>${m}</option>`).join('')}<option value="">全部月份</option></select></label>
+    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>帳號</th><th>收聽時間</th><th>播放首數</th><th>最後收聽</th></tr></thead><tbody id="stB"></tbody></table></div>
+    <p class="ver" style="margin-top:10px">只算真正在播放的時間（暫停、載入中不算）；一首聽滿 30 秒算播放一次。每分鐘回報一次，所以可能有一分鐘的落差。</p>
+    <div class="dlg-foot" style="padding:0"><button class="btn" data-close>關閉</button></div></div>`);
+  const paint = () => {
+    const m = $('#stM').value, by = new Map(d.users.map(n => [n, { secs: 0, plays: 0, last: '' }]));
+    d.rows.filter(x => !m || x.month === m).forEach(x => {
+      const o = by.get(x.name) || { secs: 0, plays: 0, last: '' };
+      o.secs += x.secs; o.plays += x.plays; if (x.last > o.last) o.last = x.last; by.set(x.name, o);
+    });
+    const list = [...by].sort((a, b) => b[1].secs - a[1].secs || collate(a[0], b[0]));
+    const sum = list.reduce((n, [, o]) => n + o.secs, 0);
+    $('#stB').innerHTML = list.map(([n, o]) => `<tr><td>${esc(n)}${d.users.includes(n) ? '' : ' <small>（已刪除）</small>'}</td><td class="num">${hm(o.secs)}</td><td class="num">${o.plays}</td><td>${esc(o.last)}</td></tr>`).join('')
+      + `<tr><td><b>合計</b></td><td class="num"><b>${hm(sum)}</b></td><td class="num"><b>${list.reduce((n, [, o]) => n + o.plays, 0)}</b></td><td></td></tr>`;
+  };
+  $('#stM').onchange = paint; paint();
+}
 
 /* ---------------- 篩選 ---------------- */
 function match(hay) { return !S.q || S.q.split(/\s+/).every(w => hay.includes(w)); }
@@ -605,6 +635,7 @@ const Files = (function () {
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 const P = (function () {
   const au = $('#audio');
+  let heard = 0, plays = 0, lastCt = null, trackSecs = 0, counted = false;      // 收聽統計
   let queue = [], pos = -1, order = [], shuffle = LS.get('shuf') === '1', repeat = LS.get('rep') || '', seq = 0, loading = false, dragging = false, fails = 0, note = '', swapping = false;
   const canStream = !!window.MediaSource && MediaSource.isTypeSupported('audio/mpeg');
   let quality = LS.get('quality') || 'mp3';
@@ -634,6 +665,7 @@ const P = (function () {
   async function start() {
     const t = cur(); if (!t) return;
     const my = ++seq, live = () => my === seq; loading = true; note = '';
+    lastCt = null; trackSecs = 0; counted = false;
     $('#player').classList.remove('hidden'); document.body.classList.add('has-player');
     paint(); mark(); setMedia(t); setTimes(0, +t.秒數);
     const nx = queue[order[pos + 1]];
@@ -697,7 +729,7 @@ const P = (function () {
   }
   async function swap(url, live) {
     const at = au.currentTime, was = au.paused, ready = new Promise((r, no) => { au.addEventListener('loadedmetadata', r, { once: true }); au.addEventListener('error', no, { once: true }); });
-    swapping = true;
+    swapping = true; lastCt = null;
     try {
       au.src = url;
       await ready;
@@ -767,7 +799,30 @@ const P = (function () {
     h('seekto', d => { au.currentTime = d.seekTime; });
   }
   const dur = () => isFinite(au.duration) && au.duration > 1 ? au.duration : +(cur() || {}).秒數 || 0;
-  au.addEventListener('timeupdate', () => { if (!loading && !swapping && cur()) setTimes(au.currentTime, dur()); });
+  au.addEventListener('timeupdate', () => {
+    if (loading || swapping || !cur()) return;
+    setTimes(au.currentTime, dur());
+    if (au.paused || au.src.startsWith('data:')) { lastCt = null; return; }
+    const ct = au.currentTime, d = lastCt === null ? 0 : ct - lastCt;
+    if (d > 0 && d < 1.5) {      // 跳段時差距很大，不算
+      heard += d; trackSecs += d;
+      if (!counted && trackSecs >= 30) { counted = true; plays++; }
+    }
+    lastCt = ct;
+  });
+  ['seeking', 'pause', 'emptied'].forEach(n => au.addEventListener(n, () => { lastCt = null; }));
+  // 每分鐘回報一次；關掉網頁或切到背景時用 sendBeacon 送出
+  function flush(beacon) {
+    if (!S.token || (heard < 1 && !plays)) return;
+    const secs = Math.round(heard * 10) / 10, p = plays;
+    heard = 0; plays = 0;
+    if (beacon && navigator.sendBeacon) {
+      navigator.sendBeacon(CFG.API_URL, new Blob([JSON.stringify({ action: 'listen', token: S.token, secs, plays: p })], { type: 'text/plain;charset=utf-8' }));
+    } else api('listen', { secs, plays: p }).catch(e => { if (e.code !== 'AUTH') { heard += secs; plays += p; } });
+  }
+  setInterval(() => flush(false), 60000);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true); });
+  addEventListener('pagehide', () => flush(true));
   au.addEventListener('ended', () => { if (!loading && !swapping && !au.src.startsWith('data:')) go(1, true); });
   au.addEventListener('play', () => { if (!loading && !swapping) paint(); });
   au.addEventListener('pause', () => { if (!loading && !swapping) paint(); });
@@ -784,7 +839,7 @@ const P = (function () {
   $('#shufBtn').onclick = () => { const t = order[pos]; shuffle = !shuffle; LS.set('shuf', shuffle ? '1' : '0'); if (queue.length) makeOrder(t); paint(); };
   $('#repBtn').onclick = () => { repeat = repeat === '' ? 'all' : repeat === 'all' ? 'one' : ''; LS.set('rep', repeat); paint(); toast($('#repBtn').title); };
   $('#now').onclick = () => { const t = cur(); if (t) openAlbum(S.byId[t.專輯ID] || t.album); };
-  return { play, toggle, stop, cur };
+  return { play, toggle, stop, cur, flush };
 })();
 
 /* ---------------- 啟動 ---------------- */
