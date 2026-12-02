@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#15171a" media="(prefers-color-scheme:dark)">
 <title>CD 音樂庫</title>
 <!-- 每次更新網站都要換 v= 後面的版本，瀏覽器才不會用到舊檔 -->
-<script src="config.js?v=20261202-1"></script>
+<script src="config.js?v=20261202-2"></script>
 <style>
 :root{
   --bg:#f3f1ec;--panel:#fff;--text:#1c1d20;--muted:#6d6c68;--line:#dedbd3;--soft:#e9e6de;--accent:#b4371f;--on-accent:#fff;--danger:#b3261e;
@@ -718,8 +718,9 @@ const P = (function () {
       loading = false; fails = 0; paint();
       Files.load(c).then(() => { if (live()) { upgrade(); preload(nx, t, live); } }).catch(() => {});
     } catch (e) {
-      if (!live() || e.name === 'AbortError') return;
+      if (!live()) return;
       loading = false; paint();
+      if (e.name === 'AbortError') return;      // 開始播放時剛好換了音源（例如整首載好了），不算錯誤
       if (e.name === 'NotAllowedError') return toast('請按一下播放鍵開始播放');
       if (e.code === 'AUTH') return;
       toast((t.歌名 || '') + '：' + e.message, 5000);
@@ -763,17 +764,20 @@ const P = (function () {
     const mine = part;
     c.subs.add(() => setTimeout(() => { if (part === mine) grow(false); }, 0));
     au.src = part.url;
-    await au.play();
-    full.then(u => {
+    const started = au.play();
+    full.then(async u => {
+      await started.catch(() => {});      // 等開頭真的開始播再換，否則會打斷 play()
       if (part !== mine || !live()) return;
       const force = part.stuck || !au.paused; endPart();
       if (loading) loading = false;
       swap(u, live, force);
     }).catch(() => { if (live()) toast('網路不穩，音樂沒有載完'); });
+    await started;
+    mine.started = true;
   }
   function grow(force) {
     const p = part;
-    if (!p || swapping || !p.live()) return;
+    if (!p || swapping || !p.live() || (!p.started && !force)) return;
     const secs = +p.t.秒數 || 0, rate = secs ? p.c.size / secs : 24000;      // 每秒幾個 bytes
     const left = p.n / rate - au.currentTime;
     if (!force && !p.stuck && left > 5) return;
