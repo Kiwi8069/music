@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#15171a" media="(prefers-color-scheme:dark)">
 <title>CD 音樂庫</title>
 <!-- 每次更新網站都要換 v= 後面的版本，瀏覽器才不會用到舊檔 -->
-<script src="config.js?v=20261130-1"></script>
+<script src="config.js?v=20261202-1"></script>
 <style>
 :root{
   --bg:#f3f1ec;--panel:#fff;--text:#1c1d20;--muted:#6d6c68;--line:#dedbd3;--soft:#e9e6de;--accent:#b4371f;--on-accent:#fff;--danger:#b3261e;
@@ -300,8 +300,16 @@ async function api(action, payload, signal) {
     const err = new Error(j.error || '發生錯誤'); err.code = j.code || 'API';
     throw err;
   }
+  if (action !== 'logout') LS.set('seen', String(Date.now()));      // 伺服器每次使用都會延長登入 6 小時
   return j;
 }
+// 曲庫存在這台裝置：打開網站先顯示上次的資料，背景再確認有沒有更新
+const LIB = {
+  get() { try { const o = JSON.parse(LS.get('lib') || 'null'); return o && o.ver && o.lib ? o : null; } catch (e) { return null; } },
+  set(o) { LS.set('lib', JSON.stringify(o)); }
+};
+const SESSION_MS = 6 * 3600 * 1000 - 5 * 60 * 1000;
+const unpack = t => t.h ? t.r.map(r => { const o = {}; t.h.forEach((k, i) => { o[k] = r[i] == null ? '' : r[i]; }); return o; }) : t;
 
 /* ---------------- 登入 ---------------- */
 function showLogin(msg) {
@@ -313,24 +321,36 @@ $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const b = $('#lgBtn'); b.disabled = true; b.innerHTML = '<span class="spinner"></span>'; $('#lgErr').textContent = '';
   try {
-    const r = await api('login', { name: $('#lgName').value, pin: $('#lgPin').value });
+    const old = LIB.get();
+    const r = await api('login', { name: $('#lgName').value, pin: $('#lgPin').value, have: old ? old.ver : '' });
     S.token = r.token; LS.set('token', r.token); $('#lgPin').value = '';
-    await load();
+    take(r, old);
   } catch (err) { $('#lgErr').textContent = err.message; }
   finally { b.disabled = false; b.textContent = '登入'; }
 });
 function logout(expired) {
   if (!expired) P.flush(true);      // 登出前把還沒回報的收聽時間送出去
   if (!expired && S.token) api('logout').catch(() => {});
-  S.token = null; S.albums = []; S.tracks = []; LS.del('token');
-  if (!expired) Files.forget();
+  S.token = null; S.albums = []; S.tracks = []; S.ver = ''; LS.del('token');
+  if (!expired) { Files.forget(); LS.del('lib'); }
   P.stop(); closeModal(); showLogin(expired ? '登入已過期，請重新登入' : '');
 }
 $('#logoutBtn').onclick = () => logout(false);
 
-async function load() {
-  const r = await api('library');
-  S.user = r.user; S.editable = r.editable; S.albums = r.albums; S.tracks = r.tracks;
+async function load(fresh) {
+  const old = fresh ? null : LIB.get();
+  take(await api('library', { have: old ? old.ver : '', fresh: !!fresh }), old);
+}
+// 伺服器回應：same = 跟手上那份一樣（只更新權限），否則是新的曲庫
+function take(r, old) {
+  const o = r.same && old ? old : { ver: r.ver, lib: r.lib };
+  const userChanged = JSON.stringify(o.user) !== JSON.stringify(r.user);
+  o.user = r.user;
+  if (o !== old || userChanged) LIB.set(o);
+  if (S.ver !== o.ver || userChanged) show(o);
+}
+function show(o) {
+  S.ver = o.ver; S.user = o.user; S.editable = o.lib.editable; S.albums = unpack(o.lib.albums); S.tracks = unpack(o.lib.tracks);
   S.byId = {};
   S.albums.forEach((a, i) => { S.byId[a.專輯ID] = a; a._i = i; a.tracks = []; });
   S.tracks.forEach(t => { const a = S.byId[t.專輯ID]; if (a) { t.album = a; a.tracks.push(t); } });
@@ -348,12 +368,13 @@ async function load() {
   const opts = (label, list) => `<option value="">${label}</option>` + list.map(x => `<option>${esc(x)}</option>`).join('');
   $('#fGenre').innerHTML = opts('所有類型', [...new Set(S.albums.flatMap(a => splitMulti(a.類型)))].sort(collate));
   $('#fYear').innerHTML = opts('所有年代', [...new Set(S.albums.map(decade).filter(Boolean))].sort().reverse());
-  S.genre = S.year = '';
+  $('#fGenre').value = S.genre; S.genre = $('#fGenre').value;      // 背景更新時保留目前的篩選
+  $('#fYear').value = S.year; S.year = $('#fYear').value;
   render();
 }
 const splitMulti = v => String(v || '').split(/\s*[、;；,，]\s*/).filter(Boolean);
 const decade = a => /^\d{4}/.test(a.年份) ? a.年份.slice(0, 3) + '0 年代' : '';
-$('#refreshBtn').onclick = () => load().then(() => toast('已重新載入')).catch(e => toast(e.message));
+$('#refreshBtn').onclick = () => load(true).then(() => toast('已重新載入')).catch(e => toast(e.message));
 $('#syncBtn').onclick = async e => {
   const b = e.currentTarget; b.disabled = true; b.innerHTML = '<span class="spinner"></span> 同步中';
   try {
@@ -591,6 +612,7 @@ const Files = (function () {
       jobs.push(j);
     }
     c.parts = [c.head].concat(jobs.map(j => j.p));
+    c.bufs = []; c.parts.forEach((p, i) => p.then(b => { c.bufs[i] = b; }, () => {}));
     let next = 0, done = 0;
     async function worker() {
       while (next < jobs.length) {
@@ -617,6 +639,8 @@ const Files = (function () {
   return {
     open, load,
     ready: c => c.ready,
+    // 從頭開始、已經連續載好的部分
+    prefix(c) { const out = []; for (let i = 0; c.bufs && c.bufs[i]; i++) out.push(c.bufs[i]); return out; },
     // 打開專輯時，一次預先抓每首的開頭（每次 6 個），點哪一首都能馬上播
     warm(list) {
       let i = 0;
@@ -637,7 +661,9 @@ const P = (function () {
   const au = $('#audio');
   let heard = 0, plays = 0, lastCt = null, trackSecs = 0, counted = false;      // 收聽統計
   let queue = [], pos = -1, order = [], shuffle = LS.get('shuf') === '1', repeat = LS.get('rep') || '', seq = 0, loading = false, dragging = false, fails = 0, note = '', swapping = false;
-  const canStream = !!window.MediaSource && MediaSource.isTypeSupported('audio/mpeg');
+  const canStream = !!window.MediaSource && MediaSource.isTypeSupported('audio/mpeg') && !/[?&]nomse\b/.test(location.search);
+  let part = null;      // 不能邊載邊播的裝置（iPhone）：正在播只載好開頭的部分 { c, n, url, live, stuck }
+  function endPart() { if (part) { const u = part.url; part = null; setTimeout(() => URL.revokeObjectURL(u), 5000); } }
   let quality = LS.get('quality') || 'mp3';
   $('#quality').value = quality;
   au.volume = (LS.get('vol') === null ? 90 : +LS.get('vol')) / 100;
@@ -665,7 +691,7 @@ const P = (function () {
   async function start() {
     const t = cur(); if (!t) return;
     const my = ++seq, live = () => my === seq; loading = true; note = '';
-    lastCt = null; trackSecs = 0; counted = false;
+    lastCt = null; trackSecs = 0; counted = false; endPart();
     $('#player').classList.remove('hidden'); document.body.classList.add('has-player');
     paint(); mark(); setMedia(t); setTimes(0, +t.秒數);
     const nx = queue[order[pos + 1]];
@@ -680,6 +706,7 @@ const P = (function () {
       if (!live()) return;
       if (c.url) { au.src = c.url; await au.play(); }
       else if (c.type === 'audio/mpeg' && canStream) await stream(c, t, live);
+      else if (c.type === 'audio/mpeg') await headFirst(c, t, live);
       else {
         const f = p => { if (live() && loading) $('#now span').textContent = `載入中 ${Math.round(p * 100)}%`; };
         c.subs.add(f);
@@ -727,8 +754,41 @@ const P = (function () {
     })();
     await au.play();
   }
-  async function swap(url, live) {
-    const at = au.currentTime, was = au.paused, ready = new Promise((r, no) => { au.addEventListener('loadedmetadata', r, { once: true }); au.addEventListener('error', no, { once: true }); });
+  // 先播已下載的開頭（約 10 秒），其餘邊載；快播完時換成更長的一段，整首好了再換成完整檔
+  async function headFirst(c, t, live) {
+    const full = Files.load(c), head = await c.head;
+    if (!live()) return;
+    if (c.url) { au.src = c.url; return au.play(); }
+    part = { c, t, n: head.length, url: URL.createObjectURL(new Blob([head], { type: c.type })), live };
+    const mine = part;
+    c.subs.add(() => setTimeout(() => { if (part === mine) grow(false); }, 0));
+    au.src = part.url;
+    await au.play();
+    full.then(u => {
+      if (part !== mine || !live()) return;
+      const force = part.stuck || !au.paused; endPart();
+      if (loading) loading = false;
+      swap(u, live, force);
+    }).catch(() => { if (live()) toast('網路不穩，音樂沒有載完'); });
+  }
+  function grow(force) {
+    const p = part;
+    if (!p || swapping || !p.live()) return;
+    const secs = +p.t.秒數 || 0, rate = secs ? p.c.size / secs : 24000;      // 每秒幾個 bytes
+    const left = p.n / rate - au.currentTime;
+    if (!force && !p.stuck && left > 5) return;
+    const list = Files.prefix(p.c), n = list.reduce((s, b) => s + b.length, 0);
+    if (n < p.n + rate * 4) {      // 新載好的不到 4 秒，先等
+      if (force) { p.stuck = true; loading = true; paint(); }
+      return;
+    }
+    const old = p.url, play = p.stuck || !au.paused;
+    p.url = URL.createObjectURL(new Blob(list, { type: p.c.type })); p.n = n;
+    if (p.stuck) { p.stuck = false; loading = false; }
+    swap(p.url, p.live, play).then(() => setTimeout(() => URL.revokeObjectURL(old), 5000));
+  }
+  async function swap(url, live, force) {
+    const at = au.currentTime, was = force ? false : au.paused, ready = new Promise((r, no) => { au.addEventListener('loadedmetadata', r, { once: true }); au.addEventListener('error', no, { once: true }); });
     swapping = true; lastCt = null;
     try {
       au.src = url;
@@ -771,7 +831,7 @@ const P = (function () {
     if (!au.src || au.src.startsWith('data:')) return start();
     au.paused ? au.play().catch(e => toast(e.message)) : au.pause();
   }
-  function stop() { seq++; loading = false; au.pause(); au.removeAttribute('src'); queue = []; pos = -1; Files.clear(); $('#player').classList.add('hidden'); document.body.classList.remove('has-player'); }
+  function stop() { seq++; loading = false; endPart(); au.pause(); au.removeAttribute('src'); queue = []; pos = -1; Files.clear(); $('#player').classList.add('hidden'); document.body.classList.remove('has-player'); }
   function paint() {
     const t = cur(); if (!t) return;
     $('#now').innerHTML = `${art(t.album, 120, 'mini')}<div><b>${esc(t.歌名 || 'Track ' + t.曲序)}</b><span></span></div>`; paintSub();
@@ -798,8 +858,9 @@ const P = (function () {
     h('play', () => au.play()); h('pause', () => au.pause()); h('previoustrack', () => go(-1)); h('nexttrack', () => go(1));
     h('seekto', d => { au.currentTime = d.seekTime; });
   }
-  const dur = () => isFinite(au.duration) && au.duration > 1 ? au.duration : +(cur() || {}).秒數 || 0;
+  const dur = () => !part && isFinite(au.duration) && au.duration > 1 ? au.duration : +(cur() || {}).秒數 || 0;
   au.addEventListener('timeupdate', () => {
+    if (part && !swapping) grow(false);
     if (loading || swapping || !cur()) return;
     setTimes(au.currentTime, dur());
     if (au.paused || au.src.startsWith('data:')) { lastCt = null; return; }
@@ -823,7 +884,10 @@ const P = (function () {
   setInterval(() => flush(false), 60000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true); });
   addEventListener('pagehide', () => flush(true));
-  au.addEventListener('ended', () => { if (!loading && !swapping && !au.src.startsWith('data:')) go(1, true); });
+  au.addEventListener('ended', () => {
+    if (part && au.src === part.url) return grow(true);      // 只是載好的部分播完了，等後面的
+    if (!loading && !swapping && !au.src.startsWith('data:')) go(1, true);
+  });
   au.addEventListener('play', () => { if (!loading && !swapping) paint(); });
   au.addEventListener('pause', () => { if (!loading && !swapping) paint(); });
   $('#seek').addEventListener('input', e => { dragging = true; paintRange(e.target, e.target.value / 10); $('#curT').textContent = mmss(dur() * e.target.value / 1000); });
@@ -858,10 +922,19 @@ const P = (function () {
   }
   document.addEventListener('visibilitychange', check); setTimeout(check, 0);
 })();
-if (S.token && CFG.API_URL) {
-  $('#app').classList.remove('hidden'); $('#content').innerHTML = '<div class="empty"><span class="spinner"></span> 載入中…</div>';
-  load().catch(e => { if (e.code !== 'AUTH') { $('#content').innerHTML = `<div class="empty">${esc(e.message)}</div>`; } });
-} else showLogin();
+if (S.token && CFG.API_URL && (LS.get('seen') === null || Date.now() - +LS.get('seen') < SESSION_MS)) {
+  const old = LIB.get();
+  $('#app').classList.remove('hidden');
+  if (old) show(old); else $('#content').innerHTML = '<div class="empty"><span class="spinner"></span> 載入中…</div>';
+  load().catch(e => {
+    if (e.code === 'AUTH') return;
+    if (old) toast('暫時無法確認曲庫有沒有更新：' + e.message, 5000);
+    else $('#content').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  });
+} else {
+  if (S.token) { S.token = null; LS.del('token'); }      // 登入已過期，直接顯示登入畫面
+  showLogin();
+}
 })();
 </script>
 </body>
