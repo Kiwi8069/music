@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#15171a" media="(prefers-color-scheme:dark)">
 <title>CD 音樂庫</title>
 <!-- 每次更新網站都要換 v= 後面的版本，瀏覽器才不會用到舊檔 -->
-<script src="config.js?v=20261202-2"></script>
+<script src="config.js?v=20261202-3"></script>
 <style>
 :root{
   --bg:#f3f1ec;--panel:#fff;--text:#1c1d20;--muted:#6d6c68;--line:#dedbd3;--soft:#e9e6de;--accent:#b4371f;--on-accent:#fff;--danger:#b3261e;
@@ -765,10 +765,11 @@ const P = (function () {
     c.subs.add(() => setTimeout(() => { if (part === mine) grow(false); }, 0));
     au.src = part.url;
     const started = au.play();
+    let cut = false;      // play() 被打斷（不是使用者擋掉的），換好音源後要繼續播
     full.then(async u => {
-      await started.catch(() => {});      // 等開頭真的開始播再換，否則會打斷 play()
+      await started.catch(e => { cut = e.name === 'AbortError'; });      // 等開頭真的開始播再換，否則會打斷 play()
       if (part !== mine || !live()) return;
-      const force = part.stuck || !au.paused; endPart();
+      const force = part.stuck || cut || !au.paused; endPart();
       if (loading) loading = false;
       swap(u, live, force);
     }).catch(() => { if (live()) toast('網路不穩，音樂沒有載完'); });
